@@ -4,6 +4,7 @@ The operator selects the OpenCode CLI (or its Windows batch launcher). All host
 work is returned as remote tool calls; this module never executes model tools.
 """
 from contextlib import contextmanager
+import asyncio
 import base64
 import json
 import math
@@ -19,7 +20,7 @@ from .constants import DEFAULT_MODEL, FREE_MODELS, VERSION, VISION_MODEL, WORKSP
 from .launcher import ProcessTree
 
 BRIDGE_MODE = "build"
-MAX_FRAME = 4 * 1024 * 1024
+MAX_FRAME = 8 * 1024 * 1024
 OPEN_TAG, CLOSE_TAG = "<hermes_tool_call>", "</hermes_tool_call>"
 CONTRACT = (
     "REMOTE TOOL PROTOCOL: This conversation belongs to Hermes, not OpenCode. "
@@ -141,7 +142,9 @@ def prompt_blocks(messages, model, tools, tool_choice):
                 signatures = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
                 mime = header.removeprefix("data:").removesuffix(";base64")
                 total += len(data)
-                if (mime not in signatures or header != f"data:{mime};base64" or total > MAX_FRAME
+                if total > MAX_FRAME:
+                    raise ValueError("Image payload too large for ACP")
+                if (mime not in signatures or header != f"data:{mime};base64"
                         or not base64.b64decode(data, validate=True).startswith(signatures[mime])):
                     raise ValueError("Expected inline base64 PNG or JPEG within the ACP frame limit")
                 images.append({"type": "image", "mimeType": mime, "data": data})
@@ -215,9 +218,40 @@ def parse_tool_calls(text, tools=None, tool_choice=None):
     return calls, text.strip() if not calls else ""
 
 
+class AsyncOpenCodeFreeClient:
+    """Hermes auxiliary tasks await create; never block the gateway event loop."""
+    HERMES_SKIP_TRANSPORT_WRAP = True
+
+    def __init__(self, client):
+        self._client = client
+        self.base_url = client.base_url
+        self.chat = Record(completions=Record(create=self.create))
+
+    @property
+    def is_closed(self):
+        return self._client.is_closed
+
+    async def close(self):
+        self._client.close()
+
+    async def create(self, **kwargs):
+        try:
+            result = await asyncio.to_thread(self._client.chat.completions.create, **kwargs)
+        except asyncio.CancelledError:
+            self._client.cancel()
+            raise
+        if not kwargs.get("stream"):
+            return result
+
+        async def chunks():
+            for chunk in result:
+                yield chunk
+        return chunks()
+
+
 class OpenCodeFreeClient:
     HERMES_SKIP_TRANSPORT_WRAP = True
-    HERMES_SKIP_ASYNC_WRAP = True
+    HERMES_ASYNC_CLIENT = AsyncOpenCodeFreeClient
 
     def __init__(self, *, command=None, args=None, acp_command=None, acp_args=None, **kwargs):
         self.command = acp_command or command or opencode_command()

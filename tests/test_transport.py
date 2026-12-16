@@ -1,5 +1,6 @@
 """Offline unit and real-stdio transport tests; no live inference or credentials."""
 import ast
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -204,6 +205,35 @@ class ProtocolTests(unittest.TestCase):
             for node in ast.walk(ast.parse(path.read_text())):
                 if isinstance(node, ast.ImportFrom):
                     self.assertFalse((node.module or "").startswith(("agent.", "hermes_cli.")), (path.name, node.module))
+
+
+class AsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_vision_auxiliary_and_stream(self):
+        client = acp.OpenCodeFreeClient.HERMES_ASYNC_CLIENT(fake("image"))
+        self.addAsyncCleanup(client.close)
+        for stream in (False, True):
+            result = await client.chat.completions.create(
+                model=constants.VISION_MODEL, messages=IMAGE, timeout=5, stream=stream)
+            if stream:
+                chunks = [chunk async for chunk in result]
+                self.assertEqual(chunks[0].choices[0].delta.content, "FAKE_ACP_OK")
+            else:
+                self.assertEqual(result.choices[0].message.content, "FAKE_ACP_OK")
+
+    async def test_async_cancel_stops_process(self):
+        sync = fake("slow")
+        client = acp.OpenCodeFreeClient.HERMES_ASYNC_CLIENT(sync)
+        self.addAsyncCleanup(client.close)
+        task = asyncio.create_task(client.chat.completions.create(messages=[], timeout=5))
+        for _ in range(100):
+            if sync._processes:
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(sync._processes)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(client.is_closed)
 
 
 class StdioTests(unittest.TestCase):

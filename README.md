@@ -101,7 +101,7 @@ See [OpenCode's model/privacy notices](https://opencode.ai/v2/docs/console/model
 
 ## Limits
 
-- Text and Hermes function tools, plus inline user PNG and JPEG images on `opencode/nemotron-3.5-super-vl-free` only. The complete JSON frame must fit 4 MiB. External image URLs and audio are unsupported.
+- Text and Hermes function tools, plus inline user PNG and JPEG images on `opencode/nemotron-3.5-super-vl-free` only. The complete JSON frame must fit 8 MiB. External image URLs and audio are unsupported.
 - ACP output is collected before it is returned. The OpenAI-shaped `stream=True` result is buffered, **not native token-by-token streaming**.
 - Token usage/cost is **unknown** (`usage=None`). Zero counters shown by a frontend are not measured zero usage or billing evidence.
 - Full transcripts are forwarded for each call; there is no persistent ACP session or guaranteed prompt-cache reuse. This adds process and prompt overhead.

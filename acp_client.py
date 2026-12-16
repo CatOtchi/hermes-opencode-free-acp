@@ -101,6 +101,9 @@ def config_option(session, category, required=None):
         if required is None or required in options(item):
             return item
     offered = sorted({value for item in candidates for value in options(item)})
+    if category == "model":
+        # Never expose the operator's other providers, model aliases or private catalog.
+        offered = [value for value in offered if value in FREE_MODELS]
     raise RuntimeError(f"OpenCode ACP required {category} {required!r} was not advertised; offered={offered!r}. No prompt was sent.")
 
 
@@ -421,10 +424,27 @@ class OpenCodeFreeClient:
             offered = set(options(config_option(session, "model")))
             return [model for model in FREE_MODELS if model in offered]
 
+    @contextmanager
+    def _ready_session(self, timeout_seconds):
+        """One fresh handshake if the CLI advertises none of the curated catalog.
+
+        No chat request, permission or model selection is retried here.
+        """
+        deadline = time.monotonic() + timeout_seconds
+        for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("OpenCode ACP catalog deadline expired")
+            with self._session(remaining) as (session, request):
+                offered = options(config_option(session, "model"))
+                if attempt or any(value in FREE_MODELS for value in offered):
+                    yield session, request
+                    return
+
     def _run_prompt(self, prompt, *, model, timeout_seconds):
         if model not in FREE_MODELS:
             raise ValueError(f"OpenCode Free refuses an unapproved or paid model: {model!r}")
-        with self._session(timeout_seconds) as (session, request):
+        with self._ready_session(timeout_seconds) as (session, request):
             sid = session["sessionId"]
             # Validate both selections before sending any prompt. A failed model
             # selection must never continue on a possibly paid default model.

@@ -252,6 +252,20 @@ class StdioTests(unittest.TestCase):
         self.assertEqual(result.model, constants.DEFAULT_MODEL)
         self.assertIsNone(result.usage)
 
+    def test_empty_catalog_retries_handshake_only(self):
+        item = self.use()
+        empty = {"configOptions": [{"id": "model", "options": [{"value": "other/private"}]}]}
+        from contextlib import nullcontext
+        with patch.object(item, "_session", side_effect=[nullcontext((empty, None)), item._session(5)]) as start:
+            self.assertEqual(self.complete(item).choices[0].message.content, "FAKE_ACP_OK")
+            self.assertEqual(start.call_count, 2)
+
+    def test_catalog_errors_omit_unrelated_models(self):
+        session = {"configOptions": [{"id": "model", "options": [{"value": "other/private"}]}]}
+        with self.assertRaises(RuntimeError) as error:
+            acp.config_option(session, "model", constants.DEFAULT_MODEL)
+        self.assertNotIn("other/private", str(error.exception))
+
     def test_model_discovery_filters_paid_models(self):
         self.assertEqual(self.use().list_models(timeout_seconds=5), [constants.DEFAULT_MODEL, constants.VISION_MODEL])
 

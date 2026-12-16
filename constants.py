@@ -3,18 +3,17 @@ from pathlib import Path
 
 from .launcher import resolve_opencode
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 PROVIDER = "opencode-free-acp"
-DEFAULT_MODEL = "opencode/glm-5.3-flash-free"
+DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
+VISION_MODEL = "opencode/nemotron-3.5-super-vl-free"
 # Explicitly curated free IDs, never arbitrary strings ending in '-free'.
 # ACP discovery intersects this list; inference checks live availability again.
 FREE_MODELS = (
     DEFAULT_MODEL,
-    "opencode/deepseek-v4.1-flash-free",
     "opencode/mimo-v2.6-flash-free",
-    "opencode/nemotron-3.5-super-vl-free",
+    VISION_MODEL,
     "opencode/nemotron-3.5-lightning-free",
-    "opencode/beam-free",
     "opencode/big-pickle",
 )
 WORKSPACE = Path(__file__).resolve().parent / "workspace"

@@ -2,7 +2,7 @@
 from providers import register_provider
 from providers.base import ProviderProfile
 
-from .constants import DEFAULT_MODEL, FREE_MODELS, VERSION, opencode_command
+from .constants import DEFAULT_MODEL, FREE_MODELS, VERSION, VISION_MODEL, opencode_command
 
 
 class OpenCodeFreeProfile(ProviderProfile):
@@ -45,7 +45,7 @@ profile = OpenCodeFreeProfile(
     model_capabilities={model: {
         "context_window": 131072,
         "supports_tools": True,
-        "supports_vision": False,
+        "supports_vision": model == VISION_MODEL,
         "supports_reasoning": False,
     } for model in FREE_MODELS},
 )

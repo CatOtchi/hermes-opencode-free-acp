@@ -1,5 +1,22 @@
 # OpenCode Free ACP for Hermes
 
+## Fork 0.5.0
+
+Based on cryptobredda’s 0.4.0. The original release verification below applies to upstream. This fork adds an opt-in vision route. OpenCode and the model provider receive the attached pixels and accompanying prompt and may retain them. Use only with permission. A vision-only configuration for Hermes 1.0.4 is shown below. Keep your existing main provider.
+
+```yaml
+agent:
+  image_input_mode: text
+auxiliary:
+  vision:
+    provider: opencode-free-acp
+    model: opencode/nemotron-3.5-super-vl-free
+    fallback_chain: []
+```
+
+Here `text` tells the gateway to pre-analyze user images and pass the description to the main model. Merge these keys into existing sections. Remove any previous vision base URL override. Restart the gateway when idle. The bridge requires the CLI to advertise image input, the exact model and Build mode. Inline images are separate ACP blocks. The parser rejects mixed prose and executable tool envelopes, missing required calls and unfinished turns. The transport bounds total response bytes and enforces the deadline even during blocked writes.
+
+
 Use the **real OpenCode CLI over ACP** as a Hermes model provider, while **Hermes keeps its own tool loop and approvals**.
 
 This is an unofficial community integration, not an OpenCode or Nous Research product. It is not a generic autonomous-agent handoff, HTTP compatibility shim, shared inference service, or API-key proxy.
@@ -30,7 +47,7 @@ Native Linux, macOS and Windows CI passes the offline transport suite and real O
 Read the [security and privacy notes](#security-privacy-and-terms) first. Then install the public repository:
 
 ```sh
-hermes plugins install cryptobredda/hermes-opencode-free-acp --enable
+hermes plugins install CatOtchi/hermes-opencode-free-acp --enable
 ```
 
 Select **OpenCode Free (ACP)** with `hermes model` or the Desktop model picker. To launch without changing the persistent default:
@@ -39,7 +56,7 @@ Select **OpenCode Free (ACP)** with `hermes model` or the Desktop model picker. 
 hermes chat --provider opencode-free-acp --model opencode/deepseek-v4.1-flash-free
 ```
 
-`opencode/glm-5.3-flash-free` is also live-tested. Other offered models are discovered, not individually live-tested. Free availability, pricing, limits and privacy terms can change independently of this release; the name ending in `free` is not a perpetual pricing or access guarantee.
+The fork uses DeepSeek V4.1 Flash Free for text and workspace helpers. Other offered models are discovered, not individually live-tested. Free availability, pricing, limits and privacy terms can change independently of this release; the name ending in `free` is not a perpetual pricing or access guarantee.
 
 If the CLI is outside the gateway's PATH, the optional **non-secret** operator setting `HERMES_OPENCODE_ACP_COMMAND` names its executable. Only the `acp` argument is used by the provider; a model cannot choose the executable or its arguments.
 
@@ -84,7 +101,7 @@ See [OpenCode's model/privacy notices](https://opencode.ai/v2/docs/console/model
 
 ## Limits
 
-- Text and Hermes function tools only; image/audio attachments fail explicitly instead of being silently dropped.
+- Text and Hermes function tools, plus inline user PNG and JPEG images on `opencode/nemotron-3.5-super-vl-free` only. The complete JSON frame must fit 4 MiB. External image URLs and audio are unsupported.
 - ACP output is collected before it is returned. The OpenAI-shaped `stream=True` result is buffered, **not native token-by-token streaming**.
 - Token usage/cost is **unknown** (`usage=None`). Zero counters shown by a frontend are not measured zero usage or billing evidence.
 - Full transcripts are forwarded for each call; there is no persistent ACP session or guaranteed prompt-cache reuse. This adds process and prompt overhead.

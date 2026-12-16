@@ -10,7 +10,7 @@ for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8")
 
 SCENARIO = sys.argv[1] if len(sys.argv) > 1 else "normal"
-MODEL = "opencode/glm-5.3-flash-free"
+MODEL = "opencode/deepseek-v4.1-flash-free"
 values = {"mode": "plan", "model": "openai/paid-test-only"}
 child = None
 if SCENARIO == "descendant":
@@ -28,7 +28,7 @@ def config():
         {"id": "mode", "category": "mode", "currentValue": values["mode"],
          "options": [{"value": "plan"}] + ([] if SCENARIO == "missing-build" else [{"value": "build"}])},
         {"id": "model", "category": "model", "currentValue": values["model"],
-         "options": [{"value": MODEL}, {"value": "openai/paid-test-only"}]},
+         "options": [{"value": MODEL}, {"value": "opencode/nemotron-3.5-super-vl-free"}, {"value": "openai/paid-test-only"}]},
     ]
 
 
@@ -39,13 +39,15 @@ for line in sys.stdin:
         if SCENARIO == "invalid-json":
             print("not-json", flush=True)
             continue
-        result = {"protocolVersion": 1, "agentCapabilities": {}}
+        result = {"protocolVersion": 1, "agentCapabilities": {"promptCapabilities": {"image": SCENARIO != "no-images"}}}
     elif method == "session/new":
         result = {"sessionId": "fake-session", "configOptions": config()}
     elif method == "session/set_config_option":
         params = request["params"]
         if SCENARIO != "unconfirmed-model" or params["configId"] != "model":
             values[params["configId"]] = params["value"]
+        if SCENARIO == "mode-reset" and params["configId"] == "model":
+            values["mode"] = "plan"
         result = {"configOptions": config()}
     elif method == "session/prompt":
         if SCENARIO == "slow":
@@ -66,6 +68,10 @@ for line in sys.stdin:
                     assert reply["result"]["outcome"]["outcome"] == "cancelled"
                 else:
                     assert reply["error"]["code"] == -32601
+        if SCENARIO == "image":
+            prompt, image = request["params"]["prompt"]
+            assert "Attached image 1" in prompt["text"] and "iVBOR" not in prompt["text"]
+            assert image == {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
         text = "FAKE_ACP_OK"
         if SCENARIO == "descendant" and child is not None:
             text = "FAKE_CHILD_PID:" + str(child.pid)
@@ -78,7 +84,7 @@ for line in sys.stdin:
             text = '<hermes_tool_call>{"id":"fake-call","type":"function","function":{"name":"check_connection","arguments":"{\\"status\\":\\"ok\\"}"}}</hermes_tool_call>'
         if text:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
-        result = {"stopReason": "end_turn"}
+        result = {"stopReason": "cancelled" if SCENARIO == "partial" else "end_turn"}
     else:
         raise AssertionError("Unexpected synthetic request: " + str(method))
     send({"jsonrpc": "2.0", "id": rid, "result": result})

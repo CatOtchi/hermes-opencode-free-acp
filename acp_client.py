@@ -4,6 +4,7 @@ The operator selects the OpenCode CLI (or its Windows batch launcher). All host
 work is returned as remote tool calls; this module never executes model tools.
 """
 from contextlib import contextmanager
+import base64
 import json
 import math
 import os
@@ -14,7 +15,7 @@ import time
 from types import SimpleNamespace
 import uuid
 
-from .constants import DEFAULT_MODEL, FREE_MODELS, VERSION, WORKSPACE, opencode_command
+from .constants import DEFAULT_MODEL, FREE_MODELS, VERSION, VISION_MODEL, WORKSPACE, opencode_command
 from .launcher import ProcessTree
 
 BRIDGE_MODE = "build"
@@ -120,8 +121,38 @@ def render_content(content):
     return json.dumps(content, ensure_ascii=False)
 
 
+def prompt_blocks(messages, model, tools, tool_choice):
+    """Keep binary data out of the transcript. Never open local paths or fetch URLs."""
+    transcript, images, total = [], [], 0
+    for message in messages or []:
+        content = message.get("content")
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if not isinstance(item, dict) or item.get("type") not in ("image_url", "input_image"):
+                    parts.append(item)
+                    continue
+                if model != VISION_MODEL or message.get("role") != "user":
+                    raise ValueError("Image input requires a user message and the approved vision model")
+                url = item.get("image_url")
+                if isinstance(url, dict):
+                    url = url.get("url")
+                header, _, data = url.partition(",") if isinstance(url, str) else ("", "", "")
+                signatures = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
+                mime = header.removeprefix("data:").removesuffix(";base64")
+                total += len(data)
+                if (mime not in signatures or header != f"data:{mime};base64" or total > MAX_FRAME
+                        or not base64.b64decode(data, validate=True).startswith(signatures[mime])):
+                    raise ValueError("Expected inline base64 PNG or JPEG within the ACP frame limit")
+                images.append({"type": "image", "mimeType": mime, "data": data})
+                parts.append(f"[Attached image {len(images)}]")
+            message = dict(message, content=parts)
+        transcript.append(message)
+    return [{"type": "text", "text": render_prompt(transcript, tools, tool_choice)}, *images]
+
+
 def render_prompt(messages, tools=None, tool_choice=None):
-    parts = [CONTRACT]
+    parts = [CONTRACT if tools else "Answer directly. No tools are available."]
     if tools:
         parts.append("Remote Hermes tools (OpenAI function schemas):\n" + json.dumps(tools, ensure_ascii=False))
     if tool_choice is not None:
@@ -137,7 +168,7 @@ def render_prompt(messages, tools=None, tool_choice=None):
             parts.append(label + ":\n" + content)
         if message.get("tool_calls"):
             parts.append("Assistant's prior remote tool requests:\n" + json.dumps(message["tool_calls"], ensure_ascii=False))
-    parts.extend(["Continue from the latest user request, using actual tool results already in the transcript.", CONTRACT])
+    parts.extend(["Continue from the latest user request, using actual tool results already in the transcript."])
     return "\n\n".join(parts)
 
 
@@ -177,7 +208,11 @@ def parse_tool_calls(text, tools=None, tool_choice=None):
         calls.append(Record(id=call_id, type="function", call_id=call_id, response_item_id=None,
                             function=Record(name=function["name"], arguments=json.dumps(decoded, ensure_ascii=False))))
         cursor = end + len(CLOSE_TAG)
-    return calls, "\n".join(part.strip() for part in prose if part.strip())
+    if calls and any(part.strip() for part in prose):
+        raise ValueError("Mixed prose and remote tool calls are ambiguous; no tool was dispatched")
+    if not calls and (tool_choice == "required" or isinstance(tool_choice, dict)):
+        raise ValueError("Required remote tool call was missing")
+    return calls, text.strip() if not calls else ""
 
 
 class OpenCodeFreeClient:
@@ -221,11 +256,20 @@ class OpenCodeFreeClient:
             self._processes.add(owner)
             self.is_closed = False
         inbox = queue.Queue()
+        # A child that stops reading stdin can block write() before the RPC wait loop.
+        expired = threading.Event()
+        def expire():
+            expired.set()
+            owner.stop(force=True)
+        watchdog = threading.Timer(timeout_seconds, expire)
+        watchdog.daemon = True
+        watchdog.start()
         deadline = time.monotonic() + effective_timeout(timeout_seconds)
         sequence = 0
 
         def pump():
             try:
+                remaining = 4 * MAX_FRAME
                 while True:
                     line = proc.stdout.readline(MAX_FRAME + 1)
                     if not line:
@@ -233,6 +277,9 @@ class OpenCodeFreeClient:
                         return
                     if len(line) > MAX_FRAME:
                         raise ValueError("OpenCode ACP response exceeded the frame limit")
+                    remaining -= len(line.encode("utf-8"))
+                    if remaining < 0:
+                        raise ValueError("ACP session exceeded the response budget")
                     message = json.loads(line)
                     if not isinstance(message, dict):
                         raise ValueError("OpenCode ACP emitted a non-object frame")
@@ -283,14 +330,20 @@ class OpenCodeFreeClient:
             raise TimeoutError(f"OpenCode ACP timed out during {method}")
 
         try:
-            request("initialize", {"protocolVersion": 1,
+            init = request("initialize", {"protocolVersion": 1,
                     "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
                     "clientInfo": {"name": "hermes-opencode-free-acp", "version": VERSION}})
             session = request("session/new", {"cwd": self.workspace, "mcpServers": []})
             if not isinstance(session.get("sessionId"), str) or not session["sessionId"]:
                 raise RuntimeError("OpenCode ACP did not return a session ID")
+            session["_image_capable"] = bool(((init.get("agentCapabilities") or {}).get("promptCapabilities") or {}).get("image"))
             yield session, request
+        except (OSError, RuntimeError) as exc:
+            if expired.is_set():
+                raise TimeoutError("OpenCode ACP timed out") from exc
+            raise
         finally:
+            watchdog.cancel()
             owner.stop()
             owner.close()  # closing the Windows job also kills remaining descendants
             try:
@@ -347,9 +400,15 @@ class OpenCodeFreeClient:
                 result = request("session/set_config_option", {"sessionId": sid, "configId": option["id"], "value": value})
                 if selected_value(result, option["id"]) != value:
                     raise RuntimeError(f"OpenCode did not confirm requested {option['id']}={value!r}; no prompt was sent")
+            if selected_value(result, mode["id"]) != BRIDGE_MODE:
+                raise RuntimeError("OpenCode changed mode during model selection; no prompt was sent")
+            if len(prompt) > 1 and not session["_image_capable"]:
+                raise RuntimeError("OpenCode did not advertise ACP image input; no prompt was sent")
             text, reasoning = [], []
-            request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]},
+            result = request("session/prompt", {"sessionId": sid, "prompt": prompt},
                     text_parts=text, reasoning_parts=reasoning)
+            if result.get("stopReason") != "end_turn":
+                raise RuntimeError("OpenCode did not finish its turn; discarding partial output")
             answer = "".join(text)
             if not answer.strip():
                 raise RuntimeError("OpenCode returned no assistant text; not treating this as success")
@@ -358,7 +417,7 @@ class OpenCodeFreeClient:
     def _create_chat_completion(self, *, model=None, messages=None, tools=None, tool_choice=None,
                                 timeout=None, stream=False, **kwargs):
         model = model or DEFAULT_MODEL
-        prompt = render_prompt(messages, tools, tool_choice)
+        prompt = prompt_blocks(messages, model, tools, tool_choice)
         text, reasoning = self._run_prompt(prompt, model=model, timeout_seconds=effective_timeout(timeout))
         calls, content = parse_tool_calls(text, tools, tool_choice)
         message = Record(role="assistant", content=content, tool_calls=calls,

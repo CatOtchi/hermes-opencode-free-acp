@@ -24,7 +24,48 @@ def fake(scenario="normal"):
     return acp.OpenCodeFreeClient(command=sys.executable, args=[str(ROOT / "tests/fake_acp.py"), scenario])
 
 
+IMAGE = [{"role": "user", "content": [
+    {"type": "text", "text": "Read this screenshot."},
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+]}]
+
+
 class ProtocolTests(unittest.TestCase):
+    def test_rejects_mixed_prose_and_calls(self):
+        with self.assertRaises(ValueError):
+            acp.parse_tool_calls("Let me check that for you.\n" + envelope(), TOOLS)
+
+    def test_rejects_fenced_tool_examples(self):
+        with self.assertRaises(ValueError):
+            acp.parse_tool_calls(f"```xml\n{envelope()}\n```", TOOLS)
+
+    def test_requires_call_when_required(self):
+        with self.assertRaises(ValueError):
+            acp.parse_tool_calls("No tool call here.", TOOLS, "required")
+
+    def test_requires_specifically_named_call(self):
+        choice = {"type": "function", "function": {"name": "check_connection"}}
+        with self.assertRaises(ValueError):
+            acp.parse_tool_calls("No tool call here.", TOOLS, choice)
+
+    def test_images_require_vision_and_user_role(self):
+        for role, model in [("user", constants.DEFAULT_MODEL), ("tool", constants.VISION_MODEL)]:
+            with self.subTest(role=role), self.assertRaises(ValueError):
+                acp.prompt_blocks([dict(IMAGE[0], role=role)], model, None, None)
+
+    def test_rejects_external_urls_and_bad_data(self):
+        for url in ("file:///foo", "https://example.com", "data:image/png;base64,broken",
+                    "data:image/jpeg;base64,iVBORw0KGgo="):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                acp.prompt_blocks([{"role": "user", "content": [{"type": "input_image", "image_url": url}]}],
+                                  constants.VISION_MODEL, None, None)
+
+    def test_workspace_defaults_match_allowlist(self):
+        config = json.loads((ROOT / "workspace/opencode.json").read_text())
+        self.assertEqual(config["model"], constants.DEFAULT_MODEL)
+        for entry in config["agents"].values():
+            self.assertEqual(entry["model"], constants.DEFAULT_MODEL)
+
     def test_tool_round_trip(self):
         calls, text = acp.parse_tool_calls(envelope(), TOOLS)
         self.assertEqual(text, "")
@@ -182,7 +223,23 @@ class StdioTests(unittest.TestCase):
         self.assertIsNone(result.usage)
 
     def test_model_discovery_filters_paid_models(self):
-        self.assertEqual(self.use().list_models(timeout_seconds=5), [constants.DEFAULT_MODEL])
+        self.assertEqual(self.use().list_models(timeout_seconds=5), [constants.DEFAULT_MODEL, constants.VISION_MODEL])
+
+    def test_image_block_round_trip(self):
+        result = self.use("image").chat.completions.create(model=constants.VISION_MODEL, messages=IMAGE, timeout=5)
+        self.assertEqual(result.choices[0].message.content, "FAKE_ACP_OK")
+
+    def test_image_capability_required(self):
+        with self.assertRaisesRegex(RuntimeError, "image input"):
+            self.use("no-images").chat.completions.create(model=constants.VISION_MODEL, messages=IMAGE, timeout=5)
+
+    def test_mode_reset_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "changed mode"):
+            self.complete(self.use("mode-reset"))
+
+    def test_partial_output_discarded(self):
+        with self.assertRaisesRegex(RuntimeError, "partial output"):
+            self.complete(self.use("partial"))
 
     def test_real_stdio_remote_tool_parsing(self):
         result = self.complete(self.use("tool"), tools=TOOLS)
